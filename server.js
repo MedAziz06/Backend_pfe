@@ -15,6 +15,7 @@ const aiRoutes = require('./routes/aiRoutes');
 const lessonRoutes = require('./routes/lessonRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const certificateRoutes = require('./routes/certificateRoutes');
+const inscriptionRoutes = require('./routes/inscriptionRoutes');
 
 // --- SÉCURITÉ DOSSIER UPLOADS ---
 // On vérifie si le dossier 'uploads' existe, sinon on le crée au démarrage
@@ -70,6 +71,7 @@ app.use('/api/lessons', lessonRoutes);
 app.use('/api/admin', adminRoutes); // Gestion admin des candidatures enseignants
 app.use('/api/progress', progressRoutes); // Route pour la progression du quiz
 app.use('/api/certificates', certificateRoutes); // Certificats des étudiants
+app.use('/api/inscriptions', inscriptionRoutes); // Inscriptions (nouveau modèle)
 
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => console.log(`🚀 Serveur lancé sur le port ${PORT}`));

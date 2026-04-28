@@ -1,4 +1,5 @@
-const Enrollment = require('../models/Enrollment');
+const Progression = require('../models/Progression');
+const Inscription = require('../models/Inscription');
 const mongoose = require('mongoose');
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
@@ -62,9 +63,21 @@ exports.updateProgress = async (req, res) => {
 
         const lessonObjId = new mongoose.Types.ObjectId(lessonId);
 
-        // ── Étape 1 : S'assurer que l'entrée lessonsProgress existe (upsert du sous-doc) ──
-        // On utilise $addToSet sur le tableau pour éviter les doublons de leçon
-        await Enrollment.findOneAndUpdate(
+        // ── Étape 1 : S'assurer que le doc Progression existe ────────────────
+        await Progression.findOneAndUpdate(
+            { etudiant_id: studentId, cours_id: courseId },
+            {
+                $setOnInsert: {
+                    progression: 0,
+                    lessonsProgress: [],
+                    quizResults: []
+                }
+            },
+            { upsert: true }
+        );
+
+        // ── Étape 1.5 : S'assurer que l'entrée lessonsProgress existe ────────
+        await Progression.updateOne(
             {
                 etudiant_id: studentId,
                 cours_id: courseId,
@@ -80,8 +93,7 @@ exports.updateProgress = async (req, res) => {
                         completee: false
                     }
                 }
-            },
-            { upsert: false } // on ne crée PAS un enrollment ici
+            }
         );
 
         // ── Étape 2 : Mise à jour atomique avec arrayFilters ────────────────
@@ -98,15 +110,14 @@ exports.updateProgress = async (req, res) => {
         }
 
         const queryOptions = {
-            new: true,
-            upsert: true
+            new: true
         };
 
         if (usesArrayFilter) {
             queryOptions.arrayFilters = [{ 'elem.lesson_id': lessonObjId }];
         }
 
-        const updated = await Enrollment.findOneAndUpdate(
+        let updated = await Progression.findOneAndUpdate(
             { etudiant_id: studentId, cours_id: courseId },
             updateDoc,
             queryOptions
@@ -116,16 +127,39 @@ exports.updateProgress = async (req, res) => {
             return res.status(404).json({ message: "Inscription introuvable." });
         }
 
+        // ── Calcul automatique de "completee" ───────────────────────────────
+        let currentLp = updated.lessonsProgress.find(e => e.lesson_id.toString() === lessonId);
+        if (currentLp && !currentLp.completee) {
+            const lessonObj = await Lesson.findById(lessonId).select('videos');
+            if (lessonObj) {
+                const totalVideos = lessonObj.videos ? lessonObj.videos.length : 0;
+                const watchedCount = currentLp.watchedVideos ? currentLp.watchedVideos.length : 0;
+                
+                // Si la leçon contient des vidéos et qu'elles sont toutes vues
+                if (totalVideos > 0 && watchedCount >= totalVideos) {
+                    currentLp.completee = true;
+                    updated = await Progression.findOneAndUpdate(
+                        { etudiant_id: studentId, cours_id: courseId },
+                        {
+                            $set: { 'lessonsProgress.$[elem].completee': true },
+                            $addToSet: { completedLessons: lessonObjId }
+                        },
+                        { new: true, arrayFilters: [{ 'elem.lesson_id': lessonObjId }] }
+                    );
+                }
+            }
+        }
+
         // ── Recalcul de la progression globale du cours ─────────────────────
         const totalLessons = await Lesson.countDocuments({ cours_id: courseId });
         let newProgression = updated.progression;
         if (totalLessons > 0) {
             const sumPct = updated.lessonsProgress.reduce(
-                (acc, e) => acc + (e.percentage || 0), 0
+                (acc, e) => acc + (e.completee ? 100 : (e.percentage || 0)), 0
             );
             newProgression = Math.round(sumPct / totalLessons);
 
-            await Enrollment.updateOne(
+            await Progression.updateOne(
                 { etudiant_id: studentId, cours_id: courseId },
                 { $set: { progression: newProgression } }
             );
@@ -140,7 +174,7 @@ exports.updateProgress = async (req, res) => {
             totalTimeSpent: updated.totalTimeSpent,
             progression: newProgression,
             lessonProgress: lp
-                ? { percentage: lp.percentage, completee: lp.completee }
+                ? { percentage: lp.percentage, completee: lp.completee, watchedVideos: lp.watchedVideos }
                 : null
         });
 
@@ -163,6 +197,8 @@ exports.updateLessonProgress = async (req, res) => {
     try {
         const { courseId, lessonId, percentage, lastTime, additionalTime = 0 } = req.body;
 
+        console.log('✅ HEARTBEAT reçu:', '| cours:', courseId, '| leçon:', lessonId, '| %:', percentage);
+
         if (!courseId || !lessonId || percentage === undefined) {
             return res.status(400).json({ message: "courseId, lessonId et percentage sont obligatoires." });
         }
@@ -175,6 +211,22 @@ exports.updateLessonProgress = async (req, res) => {
             return res.status(401).json({ message: "Utilisateur non authentifié." });
         }
 
+        // ── ÉTAPE 0 : Vérifier que l'étudiant est inscrit ──────────────────
+        // Compatible avec les 2 systèmes : Inscription (nouveau) et Progression (ancien)
+        const inscription = await Inscription.findOne({
+            etudiant_id: studentId,
+            cours_id:    courseId,
+            statut:      'active'
+        });
+        const progressionExistante = await Progression.findOne({
+            etudiant_id: studentId,
+            cours_id:    courseId
+        });
+
+        if (!inscription && !progressionExistante) {
+            return res.status(403).json({ message: 'Aucune inscription trouvée.' });
+        }
+
         // ── Contraintes de sécurité ─────────────────────────────────────────
         const pct      = Math.min(100, Math.max(0, Number(percentage)));
         const lt       = Math.max(0, Number(lastTime) || 0);
@@ -183,8 +235,21 @@ exports.updateLessonProgress = async (req, res) => {
         const lessonObjId = new mongoose.Types.ObjectId(lessonId);
         const isComplete  = pct >= 95;
 
-        // ── Étape 1 : S'assurer que l'entrée lessonsProgress existe ─────────
-        await Enrollment.findOneAndUpdate(
+        // ── Étape 1 : S'assurer que le doc Progression existe ────────────────
+        await Progression.findOneAndUpdate(
+            { etudiant_id: studentId, cours_id: courseId },
+            {
+                $setOnInsert: {
+                    progression: 0,
+                    lessonsProgress: [],
+                    quizResults: []
+                }
+            },
+            { upsert: true }
+        );
+
+        // ── Étape 1.5 : S'assurer que l'entrée lessonsProgress existe ────────
+        await Progression.updateOne(
             {
                 etudiant_id: studentId,
                 cours_id: courseId,
@@ -200,13 +265,12 @@ exports.updateLessonProgress = async (req, res) => {
                         completee: false
                     }
                 }
-            },
-            { upsert: false }
+            }
         );
 
         // ── Étape 2 : Mise à jour atomique ($inc temps + $set pct/lastTime) ──
         // On ne rétrograde jamais le % grâce à $max
-        const updated = await Enrollment.findOneAndUpdate(
+        const updated = await Progression.findOneAndUpdate(
             { etudiant_id: studentId, cours_id: courseId },
             {
                 $inc: { totalTimeSpent: safeTime },
@@ -221,13 +285,12 @@ exports.updateLessonProgress = async (req, res) => {
             },
             {
                 new: true,
-                upsert: false,
                 arrayFilters: [{ 'elem.lesson_id': lessonObjId }]
             }
         );
 
         if (!updated) {
-            return res.status(404).json({ message: "Aucune inscription trouvée." });
+            return res.status(404).json({ message: "Impossible de sauvegarder la progression." });
         }
 
         // ── Recalcul progression globale ────────────────────────────────────
@@ -235,10 +298,10 @@ exports.updateLessonProgress = async (req, res) => {
         let newProgression = updated.progression;
         if (totalLessons > 0) {
             const sumPct = updated.lessonsProgress.reduce(
-                (acc, e) => acc + (e.percentage || 0), 0
+                (acc, e) => acc + (e.completee ? 100 : (e.percentage || 0)), 0
             );
             newProgression = Math.round(sumPct / totalLessons);
-            await Enrollment.updateOne(
+            await Progression.updateOne(
                 { etudiant_id: studentId, cours_id: courseId },
                 { $set: { progression: newProgression } }
             );
@@ -247,6 +310,8 @@ exports.updateLessonProgress = async (req, res) => {
         const lp = updated.lessonsProgress.find(
             e => e.lesson_id.toString() === lessonId
         );
+
+        console.log('✅ PROGRESSION sauvée:', newProgression, '%');
 
         return res.status(200).json({
             message: "Progression enregistrée.",
@@ -271,141 +336,112 @@ exports.getProgressDashboard = async (req, res) => {
     try {
         const studentId = req.user._id;
 
-        // 1. Récupérer les inscriptions
-        const enrollments = await Enrollment.find({ etudiant_id: studentId })
+        // On récupère d'abord les cours où l'étudiant est activement inscrit
+        const Inscription = require('../models/Inscription');
+        const inscriptions = await Inscription.find({ etudiant_id: studentId, statut: 'active' }).lean();
+        const activeCoursIds = inscriptions.map(i => i.cours_id);
+
+        const progressions = await Progression.find({ 
+            etudiant_id: studentId,
+            cours_id: { $in: activeCoursIds }
+        })
             .populate({
                 path: 'cours_id',
-                model: 'Course',
+                select: 'titre image description'
+            })
+            .populate({
+                path: 'lessonsProgress.lesson_id',
                 select: 'titre'
             })
             .lean();
 
-        if (!enrollments || enrollments.length === 0) {
-            return res.status(200).json({
-                statsGlobale: {
-                    pourcentage: 0,
-                    leconsCompletees: "0/0",
-                    tempsPasse: "0h 0min",
-                    quizReussis: 0,
-                    scoreMoyen: "0%"
-                },
-                coursesProgress: []
-            });
+        // On ignore aussi les cours supprimés (cours_id null)
+        const validProgressions = progressions.filter(p => p.cours_id);
+
+        // Récupérer toutes les leçons pour ces cours pour être sûr de les afficher toutes (même celles à 0%)
+        const allLessonsForCourses = await Lesson.find({ cours_id: { $in: activeCoursIds } }).sort({ ordre: 1 }).lean();
+
+        // Dédupliquer
+        const seen = new Map();
+        for (const p of validProgressions) {
+            const key = String(p.cours_id?._id || p.cours_id);
+            if (!seen.has(key) || p.progression > seen.get(key).progression) {
+                seen.set(key, p);
+            }
         }
+        const unique = Array.from(seen.values());
 
-        let totalLessonsAcrossAllCourses = 0;
-        let totalUniqueCompletedLessons  = 0;
-        let quizReussis       = 0;
-        let sumOfAllScores    = 0;
-        let totalQuizAttempts = 0;
-        let totalTimeSpentSec = 0;
+        // Transformer pour correspondre à ce qu'attend StudentProgress.jsx
+        const coursesProgress = unique.map(p => {
+            const courseIdStr = String(p.cours_id?._id || p.cours_id);
+            const courseLessons = allLessonsForCourses.filter(l => String(l.cours_id) === courseIdStr);
 
-        const coursesProgress = [];
-        const allQuizResults = [];
-
-        for (const enrollment of enrollments) {
-            const course = enrollment.cours_id;
-            if (!course) continue;
-
-            // On collecte pour le tableau global (en s'assurant que les IDs sont des strings)
-            if (enrollment.quizResults && enrollment.quizResults.length > 0) {
-                const cleanedQuiz = enrollment.quizResults.map(q => ({
-                    ...q,
-                    lessonId: q.lessonId?.toString(),
-                    quiz_id: q.quiz_id?.toString()
-                }));
-                allQuizResults.push(...cleanedQuiz);
+            let calculatedProgression = 0;
+            if (courseLessons.length > 0) {
+                const sumPct = courseLessons.reduce((sum, lesson) => {
+                    const lp = (p.lessonsProgress || []).find(l => String(l.lesson_id?._id || l.lesson_id) === String(lesson._id));
+                    return sum + (lp && lp.percentage ? lp.percentage : 0);
+                }, 0);
+                calculatedProgression = Math.round(sumPct / courseLessons.length);
             }
 
-            const completedSet = new Set(
-                (enrollment.completedLessons || [])
-                    .filter(Boolean)
-                    .map(id => id.toString())
-            );
-            const uniqueCompletedCount = completedSet.size;
-
-            const courseLessons = await Lesson.find({ cours_id: course._id })
-                .sort({ ordre: 1 })
-                .lean();
-
-            const courseTotalLessons = courseLessons.length;
-            totalLessonsAcrossAllCourses += courseTotalLessons;
-
-            const clampedCompleted = Math.min(uniqueCompletedCount, courseTotalLessons);
-            totalUniqueCompletedLessons += clampedCompleted;
-
-            totalTimeSpentSec += Math.max(0, Number(enrollment.totalTimeSpent) || 0);
-
-            const quizByLesson = new Map();
-            (enrollment.quizResults || []).forEach(qr => {
-                const key = (qr.lessonId || qr.quiz_id)?.toString();
-                if (!key) return;
-                const score = Number(qr.score) || 0;
-                const prev = quizByLesson.get(key);
-                if (prev === undefined || score > prev) {
-                    quizByLesson.set(key, score);
-                }
-            });
-
-            quizByLesson.forEach(score => {
-                sumOfAllScores += score;
-                totalQuizAttempts++;
-                if (score >= 70) quizReussis++;
-            });
-
-            const lpMap = {};
-            (enrollment.lessonsProgress || []).forEach(lp => {
-                if (!lp?.lesson_id) return;
-                lpMap[lp.lesson_id.toString()] = Math.min(100, Math.max(0, Number(lp.percentage) || 0));
-            });
-
-            const mappedLessons = courseLessons.map((lesson, index) => {
-                const lessonPct = lpMap[lesson._id.toString()] ?? 0;
+            const mergedLessonsProgress = courseLessons.map(lesson => {
+                const lp = (p.lessonsProgress || []).find(l => String(l.lesson_id?._id || l.lesson_id) === String(lesson._id));
                 return {
-                    id: lesson._id.toString(),
-                    title: lesson.titre || `Leçon ${index + 1}`,
-                    progress: lessonPct
+                    lesson_id: lesson._id,
+                    title: lesson.titre || '',
+                    percentage: lp ? (lp.percentage || 0) : 0,
+                    progress: lp ? (lp.percentage || 0) : 0
                 };
             });
 
-            let courseProgressPct = courseTotalLessons === 0 ? 0 : Math.round((clampedCompleted / courseTotalLessons) * 100);
+            return {
+                _id: p._id,
+                id: courseIdStr,
+                title: p.cours_id?.titre || 'Cours',
+                image: p.cours_id?.image || '',
+                progression: calculatedProgression,
+                progress: calculatedProgression,
+                lessonsProgress: mergedLessonsProgress,
+                quizResults: p.quizResults || []
+            };
+        });
 
-            // ── AJOUT CRUCIAL : On construit l'objet cours avec ses quizResults ──
-            coursesProgress.push({
-                id: course._id.toString(),
-                title: course.titre,
-                progress: courseProgressPct,
-                lessons: mappedLessons,
-                completedCount: clampedCompleted,
-                totalCount: courseTotalLessons,
-                // ON AJOUTE CECI POUR LE FRONTEND
-                quizResults: (enrollment.quizResults || []).map(q => ({
-                    ...q,
-                    lessonId: q.lessonId?.toString()
-                }))
-            });
-        }
+        const allLessons = coursesProgress.flatMap(c => c.lessonsProgress);
+        const leconsCompletees = allLessons.filter(l => (l.percentage || 0) >= 100).length;
+        const totalLessonsCount = await Lesson.countDocuments({ cours_id: { $in: activeCoursIds } });
 
-        const pourcentageGlobal = totalLessonsAcrossAllCourses > 0
-            ? Math.min(100, Math.round((totalUniqueCompletedLessons / totalLessonsAcrossAllCourses) * 100))
+        // Calculer statsGlobale (somme de tous les % de leçons divisée par le nombre total de leçons)
+        const sumAllPct = allLessons.reduce((sum, l) => sum + (l.percentage || 0), 0);
+        const totalProgression = totalLessonsCount > 0
+            ? Math.round(sumAllPct / totalLessonsCount)
             : 0;
 
-        const scoreMoyen = totalQuizAttempts > 0 ? Math.round(sumOfAllScores / totalQuizAttempts) : 0;
+        const allQuiz = coursesProgress.flatMap(c => c.quizResults || []);
+        const quizReussis = allQuiz.filter(q => (q.score || 0) >= 70).length;
+        const scoreMoyen = allQuiz.length > 0
+            ? Math.round(allQuiz.reduce((sum, q) => sum + (q.score || 0), 0) / allQuiz.length)
+            : 0;
 
-        const totalMinutes = Math.floor(totalTimeSpentSec / 60);
-        const heures = Math.floor(totalMinutes / 60);
-        const minutes = totalMinutes % 60;
+        const totalSeconds = unique.reduce((sum, p) => sum + (p.totalTimeSpent || 0), 0);
+        let tempsPasseStr = '0h';
+        if (totalSeconds > 0) {
+            const h = Math.floor(totalSeconds / 3600);
+            const m = Math.floor((totalSeconds % 3600) / 60);
+            if (h > 0) tempsPasseStr = `${h}h${m > 0 ? ` ${m}m` : ''}`;
+            else tempsPasseStr = `${m}m`;
+        }
 
-        return res.status(200).json({
+        res.json({
             statsGlobale: {
-                pourcentage: pourcentageGlobal,
-                leconsCompletees: `${totalUniqueCompletedLessons}/${totalLessonsAcrossAllCourses}`,
-                tempsPasse: `${heures}h ${minutes}min`,
+                pourcentage: totalProgression,
+                leconsCompletees,
+                leconsTotales: totalLessonsCount,
+                tempsPasse: tempsPasseStr,
                 quizReussis,
-                scoreMoyen: `${scoreMoyen}%`
+                scoreMoyen
             },
-            coursesProgress,
-            quizResults: allQuizResults
+            coursesProgress
         });
 
     } catch (error) {

@@ -1,4 +1,4 @@
-const Enrollment = require('../models/Enrollment');
+const Progression = require('../models/Progression');
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const mongoose = require('mongoose');
@@ -17,19 +17,19 @@ exports.enrollInCourse = async (req, res) => {
         }
 
         // Vérifier si l'étudiant est déjà inscrit
-        const existingEnrollment = await Enrollment.findOne({ etudiant_id, cours_id });
+        const existingEnrollment = await Progression.findOne({ etudiant_id, cours_id });
         if (existingEnrollment) {
             return res.status(400).json({ message: "Vous êtes déjà inscrit à ce cours." });
         }
 
         // Créer l'inscription
-        const newEnrollment = new Enrollment({
+        const newEnrollment = new Progression({
             etudiant_id,
             cours_id,
             progression: 0
         });
 
-        await newEnrollment.save();
+        await newProgression.save();
         res.status(201).json({ message: "Inscription réussie !", enrollment: newEnrollment });
     } catch (error) {
         res.status(500).json({ message: "Erreur lors de l'inscription.", error: error.message });
@@ -43,7 +43,7 @@ exports.updateProgression = async (req, res) => {
         const etudiant_id = req.user._id;
 
         // 1. Mettre à jour la progression du cours spécifique
-        const enrollment = await Enrollment.findOneAndUpdate(
+        const enrollment = await Progression.findOneAndUpdate(
             { etudiant_id, cours_id },
             { progression: progression },
             { new: true }
@@ -54,7 +54,7 @@ exports.updateProgression = async (req, res) => {
         }
 
         // 2. CALCULER LA PROGRESSION GLOBALE (Moyenne)
-        const allEnrollments = await Enrollment.find({ etudiant_id });
+        const allEnrollments = await Progression.find({ etudiant_id });
         
         const totalProgression = allEnrollments.reduce((acc, curr) => acc + curr.progression, 0);
         const moyenneGlobale = Math.round(totalProgression / allEnrollments.length);
@@ -64,7 +64,7 @@ exports.updateProgression = async (req, res) => {
 
         res.status(200).json({ 
             message: "Progression mise à jour (Cours et Global).", 
-            progressionCours: enrollment.progression,
+            progressionCours: Progression.progression,
             progressionGlobale: moyenneGlobale 
         });
 
@@ -97,23 +97,23 @@ exports.markVideoWatched = async (req, res) => {
         }
 
         // Trouver l'enrollment
-        const enrollment = await Enrollment.findOne({ etudiant_id, cours_id: coursId });
+        const enrollment = await Progression.findOne({ etudiant_id, cours_id: coursId });
         if (!enrollment) {
             return res.status(404).json({ message: "Inscription introuvable." });
         }
 
         // Trouver ou créer l'entrée lessonsProgress pour cette leçon
-        let lessonProgress = enrollment.lessonsProgress.find(
+        let lessonProgress = Progression.lessonsProgress.find(
             lp => lp.lesson_id.toString() === lessonId
         );
 
         if (!lessonProgress) {
-            enrollment.lessonsProgress.push({
+            Progression.lessonsProgress.push({
                 lesson_id: new mongoose.Types.ObjectId(lessonId),
                 watchedVideos: [],
                 completee: false
             });
-            lessonProgress = enrollment.lessonsProgress[enrollment.lessonsProgress.length - 1];
+            lessonProgress = Progression.lessonsProgress[Progression.lessonsProgress.length - 1];
         }
 
         // Ajouter la vidéo sans doublon
@@ -139,29 +139,29 @@ exports.markVideoWatched = async (req, res) => {
             lessonProgress.completee = true;
 
             // Ajouter dans completedLessons si pas déjà présent
-            const alreadyCompleted = enrollment.completedLessons.some(
+            const alreadyCompleted = Progression.completedLessons.some(
                 id => id.toString() === lessonId
             );
             if (!alreadyCompleted) {
-                enrollment.completedLessons.push(new mongoose.Types.ObjectId(lessonId));
+                Progression.completedLessons.push(new mongoose.Types.ObjectId(lessonId));
             }
 
             // Recalculer la progression globale du cours
             const totalLessons = await Lesson.countDocuments({ cours_id: coursId });
             if (totalLessons > 0) {
-                enrollment.progression = Math.round(
-                    (enrollment.completedLessons.length / totalLessons) * 100
+                Progression.progression = Math.round(
+                    (Progression.completedLessons.length / totalLessons) * 100
                 );
             }
         }
 
-        await enrollment.save();
+        await Progression.save();
 
         return res.status(200).json({
             message: alreadyWatched ? "Vidéo déjà marquée." : "Vidéo marquée comme vue.",
             watchedVideos: lessonProgress.watchedVideos.map(id => id.toString()),
             lessonComplete,
-            progression: enrollment.progression
+            progression: Progression.progression
         });
 
     } catch (error) {
@@ -185,7 +185,7 @@ exports.getLessonProgress = async (req, res) => {
             return res.status(400).json({ message: "lessonId et coursId sont obligatoires." });
         }
 
-        const enrollment = await Enrollment.findOne({ etudiant_id, cours_id: coursId });
+        const enrollment = await Progression.findOne({ etudiant_id, cours_id: coursId });
         if (!enrollment) {
             // Pas d'inscription = aucune vidéo vue
             return res.status(200).json({ watchedVideos: [], lessonComplete: false });
@@ -236,7 +236,7 @@ exports.saveQuizResult = async (req, res) => {
             return res.status(400).json({ message: "coursId, score et total sont obligatoires." });
         }
 
-        const enrollment = await Enrollment.findOne({ etudiant_id, cours_id: coursId });
+        const enrollment = await Progression.findOne({ etudiant_id, cours_id: coursId });
         if (!enrollment) {
             return res.status(404).json({ message: "Inscription introuvable." });
         }
@@ -288,7 +288,7 @@ exports.getCourseEnrollment = async (req, res) => {
             return res.status(400).json({ message: "courseId est obligatoire." });
         }
 
-        const enrollment = await Enrollment.findOne({ etudiant_id, cours_id: courseId });
+        const enrollment = await Progression.findOne({ etudiant_id, cours_id: courseId });
         if (!enrollment) {
             return res.status(200).json({ lessonsProgress: [] });
         }

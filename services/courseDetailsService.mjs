@@ -5,6 +5,7 @@ export const getCourseDetailsById = async (courseId) => {
   // Populate the 'enseignant_id' to get 'nom_complet'
   const course = await Course.findById(courseId)
     .populate('enseignant_id', 'nom_complet')
+    .populate('avis.etudiant_id', 'nom_complet nom email')
     .lean();
 
   if (!course) {

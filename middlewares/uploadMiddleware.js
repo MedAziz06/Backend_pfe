@@ -17,16 +17,50 @@ const storage = multer.diskStorage({
 
 // 2. Filtrage des fichiers (Images, PDF, Audio, Vidéo)
 const fileFilter = (req, file, cb) => {
-  // Ajout des formats PDF, MP3 (audio) et MP4 (vidéo)
-  const allowedTypes = /jpeg|jpg|png|webp|pdf|mp3|mp4|mpeg/;
-  
-  const mimetype = allowedTypes.test(file.mimetype);
-  const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+  // Liste blanche explicite des MIME types autorisés
+  const allowedMimeTypes = [
+    // Images
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    // PDF
+    "application/pdf",
+    // Audio
+    "audio/mpeg",       // MP3
+    "audio/mp3",
+    "audio/wav",
+    "audio/ogg",
+    // Vidéo
+    "video/mp4",
+    "video/mpeg",
+    "video/ogg",
+    "video/webm",
+    "video/quicktime",
+  ];
 
-  if (mimetype && extname) {
+  // Liste blanche des extensions autorisées
+  const allowedExtensions = [
+    ".jpeg", ".jpg", ".png", ".webp", ".gif",
+    ".pdf",
+    ".mp3", ".wav", ".ogg",
+    ".mp4", ".mpeg", ".mpg", ".webm", ".mov",
+  ];
+
+  const ext = path.extname(file.originalname).toLowerCase();
+  const isMimeAllowed = allowedMimeTypes.includes(file.mimetype);
+  const isExtAllowed = allowedExtensions.includes(ext);
+
+  if (isMimeAllowed && isExtAllowed) {
     return cb(null, true);
   } else {
-    cb(new Error("Format non supporté ! (Seuls les Images, PDF, MP3 et MP4 sont autorisés)"), false);
+    cb(
+      new Error(
+        `Format non supporté ! (Seuls les Images, PDF, MP3 et MP4 sont autorisés). Reçu: mimetype="${file.mimetype}", extension="${ext}"`
+      ),
+      false
+    );
   }
 };
 

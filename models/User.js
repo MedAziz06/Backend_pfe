@@ -16,6 +16,8 @@ const userSchema = new mongoose.Schema({
     biographie: { type: String }, // Optionnel pour les étudiants
     // Chemin vers le CV PDF (obligatoire pour les enseignants)
     cvPath: { type: String, default: null },
+    // Image de l'utilisateur
+    image: { type: String, default: null },
     // Statut de validation du compte (géré par l'admin)
     status: {
         type: String,
@@ -57,6 +59,12 @@ const Student = User.discriminator('Étudiant', new mongoose.Schema({
 
 const Teacher = User.discriminator('Enseignant', new mongoose.Schema({
     specialite: { type: String },
+    specialites_sup: [{ type: String }],
+    diplomes: [{
+        titre: String,
+        etablissement: String,
+        annee: String
+    }],
     biographie: { type: String }, // Optionnel : utile pour un prof
     // Surcharge : les enseignants sont 'pending' par défaut jusqu'à validation admin
     status: {

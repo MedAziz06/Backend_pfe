@@ -32,7 +32,12 @@ const courseSchema = new mongoose.Schema({
             ref: 'Lesson'
         }]
     }],
-    status: { type: String, enum: ['brouillon', 'publié'], default: 'brouillon' },
+    status: { type: String, enum: ['brouillon', 'publié', 'pending', 'approved', 'rejected'], default: 'brouillon' },
+    remarques: [{
+        texte: { type: String, required: true },
+        date: { type: Date, default: Date.now },
+        lu: { type: Boolean, default: false }
+    }],
     // Référence vers l'enseignant (Utilisateur avec rôle Enseignant) [cite: 39]
     enseignant_id: { 
         type: mongoose.Schema.Types.ObjectId, 

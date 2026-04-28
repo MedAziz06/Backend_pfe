@@ -1,8 +1,8 @@
-const { User, Student, Teacher, Admin } = require("../models/User");
+﻿const { User, Student, Teacher, Admin } = require("../models/User");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
-const Enrollment = require('../models/Enrollment');
+const Progression = require('../models/Progression');
 const AIPerformance = require('../models/AIPerformance');
 const { sendOtpEmail, sendResetPasswordEmail } = require('../services/emailService');
 
@@ -411,7 +411,7 @@ exports.getDashboard = async (req, res) => {
       const etudiant_id = req.user._id;
 
       // 1. Récupérer toutes les inscriptions de cet étudiant avec les détails du cours
-      const enrollments = await Enrollment.find({ etudiant_id })
+      const enrollments = await Progression.find({ etudiant_id })
           .populate('cours_id', 'titre categorie niveau image_couverture');
 
       // 2. (Optionnel pour l'instant) Récupérer l'historique des tests IA
@@ -431,4 +431,75 @@ exports.getDashboard = async (req, res) => {
   } catch (error) {
       res.status(500).json({ message: "Erreur lors du chargement du tableau de bord.", error: error.message });
   }
+};
+
+// --- OBTENIR LE PROFIL ---
+exports.getProfile = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id).select("-mot_de_passe");
+        if (!user) return res.status(404).json({ message: "Utilisateur introuvable" });
+        
+        res.json({
+            id: user._id,
+            nom: user.nom_complet,
+            email: user.email,
+            role: user.role,
+            specialite: user.specialite,
+            specialites_sup: user.specialites_sup || [],
+            diplomes: user.diplomes || [],
+            bio: user.biographie,
+            photo_profil: user.image
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+// --- METTRE A JOUR LE PROFIL ---
+exports.updateProfile = async (req, res) => {
+    try {
+        const { nom, email, specialite, bio, specialites_sup, diplomes } = req.body;
+        
+        const updateData = {};
+        if (nom) updateData.nom_complet = nom;
+        if (email) updateData.email = email;
+        if (specialite !== undefined) updateData.specialite = specialite;
+        if (bio !== undefined) updateData.biographie = bio;
+        
+        if (specialites_sup !== undefined) {
+            try { updateData.specialites_sup = typeof specialites_sup === 'string' ? JSON.parse(specialites_sup) : specialites_sup; } catch(e) {}
+        }
+        if (diplomes !== undefined) {
+            try { updateData.diplomes = typeof diplomes === 'string' ? JSON.parse(diplomes) : diplomes; } catch(e) {}
+        }
+        
+        if (req.file) {
+            updateData.image = `/uploads/${req.file.filename}`;
+        }
+        
+        const updatedUser = await User.findByIdAndUpdate(
+            req.user.id,
+            updateData,
+            { new: true }
+        ).select("-mot_de_passe");
+        
+        if (!updatedUser) return res.status(404).json({ message: "Utilisateur introuvable" });
+        
+        res.json({
+            message: "Profil mis à jour avec succès",
+            user: {
+                id: updatedUser._id,
+                nom: updatedUser.nom_complet,
+                email: updatedUser.email,
+                role: updatedUser.role,
+                specialite: updatedUser.specialite,
+                specialites_sup: updatedUser.specialites_sup || [],
+                diplomes: updatedUser.diplomes || [],
+                bio: updatedUser.biographie,
+                photo_profil: updatedUser.image
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
 };

@@ -15,5 +15,16 @@ router.patch('/update-lesson', protect, progressController.updateLessonProgress)
 // GET /api/progress/dashboard — Tableau de bord de progression de l'étudiant connecté
 router.get('/dashboard', protect, progressController.getProgressDashboard);
 
+const enrollmentController = require('../controllers/enrollmentController');
+
+// GET /api/progress/lesson-progress/:lessonId
+router.get('/lesson-progress/:lessonId', protect, enrollmentController.getLessonProgress);
+
+// POST /api/progress/save-quiz-result
+router.post('/save-quiz-result', protect, enrollmentController.saveQuizResult);
+
+// GET /api/progress/course/:courseId
+router.get('/course/:courseId', protect, enrollmentController.getCourseEnrollment);
+
 module.exports = router;
 

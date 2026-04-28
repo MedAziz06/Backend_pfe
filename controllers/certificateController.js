@@ -1,6 +1,7 @@
-const Enrollment = require('../models/Enrollment');
+const Progression = require('../models/Progression');
 const Course = require('../models/Course');
 const { User } = require('../models/User');
+const Inscription = require('../models/Inscription');
 const mongoose = require('mongoose');
 const PDFDocument = require('pdfkit');
 
@@ -31,7 +32,11 @@ exports.getCertificates = async (req, res) => {
     try {
         const studentId = req.user._id;
 
-        const enrollments = await Enrollment.find({ etudiant_id: studentId })
+        // Récupérer les inscriptions actives de l'étudiant
+        const inscriptions = await Inscription.find({ etudiant_id: studentId }).lean();
+        const activeCourseIds = new Set(inscriptions.map(ins => ins.cours_id.toString()));
+
+        const enrollments = await Progression.find({ etudiant_id: studentId })
             .populate({ path: 'cours_id', model: 'Course', select: 'titre' })
             .lean();
 
@@ -56,11 +61,14 @@ exports.getCertificates = async (req, res) => {
                     deliveredAt:  deliveredAt,
                 });
             } else {
-                inProgress.push({
-                    id:          enr._id.toString(),
-                    courseTitle: course.titre,
-                    progress:    pct,
-                });
+                // Seulement si l'étudiant est toujours inscrit activement à ce cours
+                if (activeCourseIds.has(course._id.toString())) {
+                    inProgress.push({
+                        id:          enr._id.toString(),
+                        courseTitle: course.titre,
+                        progress:    pct,
+                    });
+                }
             }
         }
 
@@ -88,7 +96,7 @@ exports.downloadCertificate = async (req, res) => {
         }
 
         // Récupérer l'inscription
-        const enr = await Enrollment.findOne({
+        const enr = await Progression.findOne({
             _id:         enrollmentId,
             etudiant_id: studentId,
         }).populate({ path: 'cours_id', model: 'Course', select: 'titre' }).lean();

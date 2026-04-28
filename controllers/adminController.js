@@ -1,4 +1,8 @@
 const { User } = require('../models/User');
+const { sendTeacherStatusEmail, sendCourseStatusEmail } = require('../services/emailService');
+const Inscription = require('../models/Inscription');
+const Lesson = require('../models/Lesson');
+const Quiz = require('../models/Quiz');
 
 // --- GET /api/admin/teachers/pending ---
 // Récupère tous les enseignants dont le statut est 'pending'
@@ -15,13 +19,18 @@ exports.getPendingTeachers = async (req, res) => {
   }
 };
 
-// --- PUT /api/admin/teachers/:id/approve ---
-// Approuve un enseignant (change son statut en 'approved')
-exports.approveTeacher = async (req, res) => {
+// --- PATCH /api/admin/teachers/:id/status ---
+// Met à jour le statut d'un enseignant (approved, rejected)
+exports.updateTeacherStatus = async (req, res) => {
   try {
+    const { status } = req.body;
+    if (!['approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ message: "Statut invalide" });
+    }
+
     const teacher = await User.findOneAndUpdate(
       { _id: req.params.id, role: 'Enseignant' },
-      { status: 'approved' },
+      { status },
       { new: true }
     ).select('-mot_de_passe');
 
@@ -29,36 +38,97 @@ exports.approveTeacher = async (req, res) => {
       return res.status(404).json({ message: 'Enseignant introuvable.' });
     }
 
+    // Envoi de l'e-mail de notification
+    try {
+      await sendTeacherStatusEmail(teacher.email, status, teacher.nom_complet);
+    } catch (emailError) {
+      console.error("Erreur lors de l'envoi de l'e-mail de statut :", emailError);
+      // On continue même si l'e-mail échoue, car le statut a bien été mis à jour
+    }
+
     return res.status(200).json({
-      message: `Le compte de ${teacher.nom_complet} a été approuvé.`,
+      message: `Le compte de ${teacher.nom_complet} a été mis à jour avec le statut : ${status}.`,
       teacher,
     });
   } catch (error) {
-    console.error('Erreur approveTeacher:', error);
+    console.error('Erreur updateTeacherStatus:', error);
     return res.status(500).json({ message: error.message });
   }
 };
 
-// --- PUT /api/admin/teachers/:id/reject ---
-// Rejette un enseignant (change son statut en 'rejected')
-exports.rejectTeacher = async (req, res) => {
-  try {
-    const teacher = await User.findOneAndUpdate(
-      { _id: req.params.id, role: 'Enseignant' },
-      { status: 'rejected' },
-      { new: true }
-    ).select('-mot_de_passe');
+// ===============================================
+// STATISTIQUES TABLEAU DE BORD
+// ===============================================
+const Course = require('../models/Course');
 
-    if (!teacher) {
-      return res.status(404).json({ message: 'Enseignant introuvable.' });
+/**
+ * GET /api/admin/overview-stats?month=0..11
+ * month : index du mois (0=Jan … 11=Déc). Si absent → stats globales.
+ */
+exports.getOverviewStats = async (req, res) => {
+  try {
+    const year  = new Date().getFullYear();
+    const month = req.query.month !== undefined ? parseInt(req.query.month, 10) : null;
+
+    // Fenêtre temporelle
+    let dateFilter = {};
+    if (month !== null && !isNaN(month)) {
+      const start = new Date(year, month, 1);
+      const end   = new Date(year, month + 1, 1);
+      dateFilter  = { $gte: start, $lt: end };
     }
 
+    // 1. Nombre d'étudiants inscrits sur la plateforme (par createdAt)
+    const studentQuery = { role: 'Étudiant' };
+    if (month !== null) studentQuery.createdAt = dateFilter;
+    const totalStudents = await User.countDocuments(studentQuery);
+
+    // 2. Nombre d'enseignants approuvés (par createdAt)
+    const teacherQuery = { role: 'Enseignant', status: 'approved' };
+    if (month !== null) teacherQuery.createdAt = dateFilter;
+    const totalTeachers = await User.countDocuments(teacherQuery);
+
+    // 3. Nombre de cours publiés (status 'publié', par dateCreation)
+    const courseQuery = { status: 'publié' };
+    if (month !== null) courseQuery.dateCreation = dateFilter;
+    const totalCourses = await Course.countDocuments(courseQuery);
+
+    // 4. Revenus totaux (inscriptions × prix du cours, filtré par inscritLe)
+    const inscriptionMatch = {};
+    if (month !== null) inscriptionMatch.inscritLe = dateFilter;
+
+    const revenueAgg = await Inscription.aggregate([
+      { $match: inscriptionMatch },
+      {
+        $lookup: {
+          from: 'courses',
+          localField: 'cours_id',
+          foreignField: '_id',
+          as: 'course',
+        },
+      },
+      { $unwind: '$course' },
+      {
+        $group: {
+          _id: null,
+          totalRevenue: { $sum: { $ifNull: ['$course.prix', 0] } },
+          totalInscriptions: { $sum: 1 },
+        },
+      },
+    ]);
+
+    const totalRevenue      = revenueAgg[0]?.totalRevenue      || 0;
+    const totalInscriptions = revenueAgg[0]?.totalInscriptions || 0;
+
     return res.status(200).json({
-      message: `Le compte de ${teacher.nom_complet} a été refusé.`,
-      teacher,
+      totalStudents,
+      totalTeachers,
+      totalCourses,
+      totalRevenue,
+      totalInscriptions,
     });
   } catch (error) {
-    console.error('Erreur rejectTeacher:', error);
+    console.error('Erreur getOverviewStats:', error);
     return res.status(500).json({ message: error.message });
   }
 };
@@ -66,7 +136,6 @@ exports.rejectTeacher = async (req, res) => {
 // ===============================================
 // COURS (CRUD)
 // ===============================================
-const Course = require('../models/Course'); // Assurez-vous que le chemin est bon
 
 exports.getCourses = async (req, res) => {
   try {
@@ -85,6 +154,131 @@ exports.getCourses = async (req, res) => {
     return res.status(200).json({ courses: formattedCourses });
   } catch (error) {
     console.error('Erreur getCourses:', error);
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+exports.updateCourseStatus = async (req, res) => {
+  try {
+    const { status } = req.body;
+    if (!['brouillon', 'publié', 'pending', 'approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ message: "Statut invalide" });
+    }
+
+    const updated = await Course.findByIdAndUpdate(
+      req.params.id,
+      { status },
+      { new: true }
+    ).populate('enseignant_id', 'nom_complet email remarques');
+
+    if (!updated) {
+      return res.status(404).json({ message: 'Cours introuvable.' });
+    }
+
+    // Envoi email à l'enseignant si cours approuvé ou refusé
+    if (['approved', 'rejected'].includes(status) && updated.enseignant_id?.email) {
+      try {
+        await sendCourseStatusEmail(
+          updated.enseignant_id.email,
+          status,
+          updated.enseignant_id.nom_complet || 'Enseignant',
+          updated.titre,
+          updated.remarques || []
+        );
+      } catch (emailErr) {
+        console.error('Erreur envoi email statut cours:', emailErr);
+      }
+    }
+
+    const obj = updated.toObject();
+    obj.prof = updated.enseignant_id ? updated.enseignant_id.nom_complet : 'Non assigné';
+    obj.isPublished = obj.status === 'publié' || obj.status === 'approved';
+
+    return res.status(200).json({
+      message: `Statut du cours mis à jour avec le statut : ${status}.`,
+      course: obj,
+    });
+  } catch (error) {
+    console.error('Erreur updateCourseStatus:', error);
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+// ===============================================
+// COURS EN ATTENTE — Détails complets
+// ===============================================
+
+/**
+ * GET /api/admin/courses/pending
+ * Retourne les cours en statut 'pending' avec leurs leçons et quiz associés
+ */
+exports.getPendingCoursesWithDetails = async (req, res) => {
+  try {
+    const pendingCourses = await Course.find({ status: 'pending' })
+      .populate('enseignant_id', 'nom_complet email')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const coursesWithDetails = await Promise.all(
+      pendingCourses.map(async (course) => {
+        const lessons = await Lesson.find({ cours_id: course._id }).sort({ ordre: 1 }).lean();
+        const lessonIds = lessons.map(l => l._id);
+        const quizzes = await Quiz.find({ lecon_id: { $in: lessonIds } }).lean();
+        const quizByLessonId = new Map(quizzes.map(q => [String(q.lecon_id), q]));
+
+        const lessonsSummary = lessons.map(l => ({
+          _id: l._id,
+          titre: l.titre,
+          ordre: l.ordre,
+          typeContenu: l.typeContenu,
+          hasQuiz: quizByLessonId.has(String(l._id)),
+          quizTitre: quizByLessonId.get(String(l._id))?.titre || null,
+          nbQuestions: quizByLessonId.get(String(l._id))?.questions?.length || 0,
+        }));
+
+        return {
+          ...course,
+          enseignant: course.enseignant_id ? course.enseignant_id.nom_complet : 'Non assigné',
+          enseignantEmail: course.enseignant_id?.email || null,
+          lecons: lessonsSummary,
+        };
+      })
+    );
+
+    return res.status(200).json({ courses: coursesWithDetails });
+  } catch (error) {
+    console.error('Erreur getPendingCoursesWithDetails:', error);
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+/**
+ * POST /api/admin/courses/:id/remarque
+ * Ajoute une remarque de l'admin à un cours
+ */
+exports.addCourseRemarque = async (req, res) => {
+  try {
+    const { texte } = req.body;
+    if (!texte?.trim()) {
+      return res.status(400).json({ message: 'Le texte de la remarque est requis.' });
+    }
+
+    const course = await Course.findById(req.params.id).populate('enseignant_id', 'nom_complet email');
+    if (!course) {
+      return res.status(404).json({ message: 'Cours introuvable.' });
+    }
+
+    const newRemarque = { texte: texte.trim(), date: new Date(), lu: false };
+    course.remarques.push(newRemarque);
+    await course.save();
+
+    return res.status(201).json({
+      message: 'Remarque ajoutée avec succès.',
+      remarque: newRemarque,
+      remarques: course.remarques,
+    });
+  } catch (error) {
+    console.error('Erreur addCourseRemarque:', error);
     return res.status(500).json({ message: error.message });
   }
 };

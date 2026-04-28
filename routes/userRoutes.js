@@ -5,6 +5,11 @@ const userController = require('../controllers/userController');
 const { protect, authorizeRoles } = require("../middlewares/authMiddleware");
 const upload = require("../middlewares/uploadMiddleware");
 router.get('/dashboard', protect, authorizeRoles('Étudiant'), userController.getDashboard);
+
+// Profil
+router.get('/profile', protect, userController.getProfile);
+router.put('/profile', protect, upload.single('image'), userController.updateProfile);
+
 // --- 🔓 ROUTES PUBLIQUES ---
 
 // Inscription : accepte soit une image (étudiant) soit un CV PDF (enseignant)

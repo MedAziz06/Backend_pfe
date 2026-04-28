@@ -1,13 +1,14 @@
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const Quiz = require('../models/Quiz');
-const Enrollment = require('../models/Enrollment');
+const Progression = require('../models/Progression');
 
 // Détails d'un cours pour la page publique (Catalogue / Détails)
 const getPublicCourseById = async (req, res) => {
   try {
     const course = await Course.findById(req.params.id)
-      .populate('enseignant_id', 'nom_complet')
+      .populate('enseignant_id', 'nom_complet firstName lastName')
+      .populate('avis.etudiant_id', 'nom_complet nom email')
       .lean();
     if (!course) {
       return res.status(404).json({ message: "Cours non trouvé" });
@@ -101,19 +102,19 @@ const getMyCourses = async (req, res) => {
       { $match: { enseignant_id: teacherId } },
       {
         $lookup: {
-          from: 'enrollments',
+          from: 'progressions',
           localField: '_id',
           foreignField: 'cours_id',
-          as: 'enrollments',
+          as: 'progressions',
         },
       },
       {
         $addFields: {
           nbEtudiants: {
-            $size: { $setUnion: ['$enrollments.etudiant_id', []] },
+            $size: { $ifNull: ['$participants', []] }
           },
           averageProgress: {
-            $ifNull: [{ $avg: '$enrollments.progression' }, 0],
+            $ifNull: [{ $avg: '$progressions.progression' }, 0],
           },
         },
       },
@@ -122,9 +123,10 @@ const getMyCourses = async (req, res) => {
           _id: 1,
           titre: 1,
           status: 1,
+          remarques: 1,
           nbEtudiants: 1,
+          participants: 1,
           averageProgress: { $round: ['$averageProgress', 0] },
-          // participants: Si tu ajoutes ce champ dans le modèle Course, tu peux le projeter ici.
         },
       },
       { $sort: { createdAt: -1 } },
@@ -167,12 +169,12 @@ const enrollInCourse = async (req, res) => {
     );
 
     // Garder Enrollment cohérent pour progression/statistiques
-    const existingEnrollment = await Enrollment.findOne({
+    const existingEnrollment = await Progression.findOne({
       etudiant_id: userId,
       cours_id: courseId,
     });
     if (!existingEnrollment) {
-      await Enrollment.create({
+      await Progression.create({
         etudiant_id: userId,
         cours_id: courseId,
         progression: 0,
@@ -247,6 +249,8 @@ const updateFullCourse = async (req, res) => {
        }
     }
 
+    // Sécurité : l'enseignant ne peut pas publier directement
+    const safeStatus = (status === 'publié') ? 'pending' : status;
     const updatePayload = {
       ...(titre != null ? { titre } : {}),
       ...(description != null ? { description } : {}),
@@ -254,7 +258,7 @@ const updateFullCourse = async (req, res) => {
       nbLecons: nbLecons,
       ...(niveau != null ? { niveau } : {}),
       ...(categorie != null ? { categorie } : {}),
-      ...(status != null ? { status } : {}),
+      ...(safeStatus != null ? { status: safeStatus } : {}),
       ...(prix != null ? { prix: Number(prix) } : {}),
       objectifs: objectifsData,
       prerequis: prerequisData,
@@ -308,6 +312,14 @@ const updateFullCourse = async (req, res) => {
       const pdfPath = uploadedPdfPath || existingPdfPath;
       const audioPath = uploadedAudioPath || existingAudioPath;
 
+      // Ignorer les leçons complètement vides (sans titre et sans contenu)
+      const hasContent = finalVideos.length > 0 || pdfPath || audioPath;
+      const hasTitle = data.titre && data.titre.trim();
+      if (!hasTitle && !hasContent) continue;
+
+      // Utiliser un titre par défaut si la leçon a du contenu mais pas de titre
+      const lessonTitre = hasTitle ? data.titre.trim() : `Leçon ${index + 1}`;
+
       const urlMedia = (finalVideos.length > 0 && finalVideos[0].url) ? finalVideos[0].url : (pdfPath || audioPath || '');
 
       let typeContenu = 'Multiple';
@@ -317,7 +329,7 @@ const updateFullCourse = async (req, res) => {
 
       const newLesson = await Lesson.create({
         cours_id: updatedCourse._id,
-        titre: data.titre,
+        titre: lessonTitre,
         typeContenu,
         urlMedia,
         videos: finalVideos,
@@ -378,7 +390,13 @@ const createCourse = async (req, res) => {
 // Mise à jour d'un cours existant
 const updateCourse = async (req, res) => {
   try {
-    const course = await Course.findByIdAndUpdate(req.params.id, req.body, {
+    const updateData = { ...req.body };
+    // Sécurité : l'enseignant ne peut pas publier directement
+    if (updateData.status === 'publié') {
+      updateData.status = 'pending';
+    }
+
+    const course = await Course.findByIdAndUpdate(req.params.id, updateData, {
       returnDocument: 'after',
       runValidators: true,
     });
@@ -487,6 +505,8 @@ const createFullCourse = async (req, res) => {
     }
 
     // 3. Création du Cours
+    // Sécurité : l'enseignant ne peut pas publier directement
+    const safeStatus = (status === 'publié') ? 'pending' : (status || 'brouillon');
     const newCourse = await Course.create({
       titre,
       description,
@@ -496,7 +516,7 @@ const createFullCourse = async (req, res) => {
       objectifs: objectifsData,
       prerequis: prerequisData,
       imageCours: imageCoursPath,
-      status: status || 'brouillon',
+      status: safeStatus,
       enseignant_id: req.user._id,
       dureeTotale: dureeTotale,
       nbLecons: nbLecons,
@@ -534,6 +554,14 @@ const createFullCourse = async (req, res) => {
         }
       }
 
+      // Ignorer les leçons complètement vides (sans titre et sans contenu)
+      const hasContent = finalVideos.length > 0 || pdfPath || audioPath;
+      const hasTitle = data.titre && data.titre.trim();
+      if (!hasTitle && !hasContent) continue;
+
+      // Utiliser un titre par défaut si la leçon a du contenu mais pas de titre
+      const lessonTitre = hasTitle ? data.titre.trim() : `Leçon ${index + 1}`;
+
       // Champ principal pour compatibilité ancienne structure
       const urlMedia = (finalVideos.length > 0 && finalVideos[0].url) ? finalVideos[0].url : (pdfPath || audioPath || '');
 
@@ -544,7 +572,7 @@ const createFullCourse = async (req, res) => {
 
       const newLesson = await Lesson.create({
         cours_id: newCourse._id,
-        titre: data.titre,
+        titre: lessonTitre,
         typeContenu,
         urlMedia: urlMedia,
         videos: finalVideos,
@@ -553,13 +581,13 @@ const createFullCourse = async (req, res) => {
         ordre: index + 1,
       });
 
-      // 4. Si la leçon a un Quiz, on le crée en utilisant l'ID de la leçon toute neuve
+      // Si la leçon a un Quiz, on le crée en utilisant l'ID de la leçon toute neuve
       if (data.hasQuiz && data.quiz) {
         await Quiz.create({
           lecon_id: newLesson._id,
           titre: data.quiz.titre,
           description: data.quiz.description,
-          questions: data.quiz.questions.map((q) => ({
+          questions: (data.quiz.questions || []).map((q) => ({
             texte: q.texte,
             points: q.points,
             reponses: q.reponses,
@@ -608,11 +636,12 @@ const getLessonForStudent = async (req, res) => {
       return res.status(404).json({ message: "Cours non trouvé" });
     }
 
-    // Verify user is enrolled OR is the teacher
+    // Verify user is enrolled OR is the teacher OR is Admin
     const isEnrolled = course.participants && course.participants.some(p => String(p) === String(userId));
     const isTeacher = String(course.enseignant_id) === String(userId);
+    const isAdmin = req.user?.role === 'Admin';
     
-    if (!isEnrolled && !isTeacher) {
+    if (!isEnrolled && !isTeacher && !isAdmin) {
       return res.status(403).json({ message: "Accès refusé. Vous n'êtes pas inscrit à ce cours." });
     }
 
@@ -725,10 +754,44 @@ const addReview = async (req, res) => {
 
     await course.save();
 
+    await course.populate('avis.etudiant_id', 'nom_complet nom email');
+
     return res.status(200).json({ message: "Avis ajouté avec succès !", course });
   } catch (error) {
     console.error('Erreur addReview:', error);
     return res.status(500).json({ message: "Erreur serveur", error: error.message });
+  }
+};
+
+// Récupérer les remarques d'un cours (pour l'enseignant propriétaire)
+const getCourseRemarques = async (req, res) => {
+  try {
+    const teacherId = req.user?._id || req.user?.id;
+    if (!teacherId) {
+      return res.status(401).json({ message: 'Utilisateur non authentifié' });
+    }
+
+    const course = await Course.findById(req.params.id).select('remarques enseignant_id titre status');
+    if (!course) {
+      return res.status(404).json({ message: 'Cours non trouvé' });
+    }
+    if (String(course.enseignant_id) !== String(teacherId)) {
+      return res.status(403).json({ message: 'Accès refusé' });
+    }
+
+    // Marquer les remarques comme lues
+    await Course.findByIdAndUpdate(req.params.id, {
+      $set: { 'remarques.$[].lu': true }
+    });
+
+    return res.json({
+      remarques: course.remarques || [],
+      titreCours: course.titre,
+      status: course.status,
+    });
+  } catch (error) {
+    console.error('Erreur getCourseRemarques:', error);
+    return res.status(500).json({ message: 'Erreur serveur', error: error.message });
   }
 };
 
@@ -745,4 +808,5 @@ module.exports = {
   updateFullCourse,
   getLessonForStudent,
   addReview,
+  getCourseRemarques,
 };
