@@ -1,4 +1,5 @@
 const nodemailer = require('nodemailer');
+const { clientUrl } = require('../config/appUrls');
 
 // --- Configuration du transporteur SMTP ---
 const transporter = nodemailer.createTransport({
@@ -314,7 +315,7 @@ const sendCourseStatusEmail = async (toEmail, status, nomComplet, titreCours, re
                     <p style="margin:0;color:#374151;font-size:13px;"><strong>📚 Cours :</strong> ${titreCours}</p>
                   </div>
                   ${remarquesSection}
-                  ${!isApproved ? `<div style="text-align:center;margin-top:28px;"><a href="http://localhost:5173/dashboard-enseignant" style="background:#059669;color:#ffffff;padding:12px 28px;text-decoration:none;border-radius:10px;font-weight:bold;font-size:14px;display:inline-block;">Modifier mon cours</a></div>` : ''}
+                  ${!isApproved ? `<div style="text-align:center;margin-top:28px;"><a href="${clientUrl('/dashboard-enseignant')}" style="background:#059669;color:#ffffff;padding:12px 28px;text-decoration:none;border-radius:10px;font-weight:bold;font-size:14px;display:inline-block;">Modifier mon cours</a></div>` : ''}
                   <p style="margin:24px 0 0;color:#9ca3af;font-size:12px;">L'équipe pédagogique Safoua Academy</p>
                 </td>
               </tr>
@@ -334,4 +335,18 @@ const sendCourseStatusEmail = async (toEmail, status, nomComplet, titreCours, re
   await transporter.sendMail(mailOptions);
 };
 
-module.exports = { sendOtpEmail, sendResetPasswordEmail, sendTeacherStatusEmail, sendCourseStatusEmail };
+/**
+ * Envoie un e-mail générique (ex: notification de live)
+ * @param {Object} options - Les options de l'e-mail { to, subject, html }
+ */
+const sendEmail = async (options) => {
+  const mailOptions = {
+    from: `"Safoua Academy" <${process.env.EMAIL_USER}>`,
+    to: options.to,
+    subject: options.subject,
+    html: options.html,
+  };
+  await transporter.sendMail(mailOptions);
+};
+
+module.exports = { sendOtpEmail, sendResetPasswordEmail, sendTeacherStatusEmail, sendCourseStatusEmail, sendEmail };

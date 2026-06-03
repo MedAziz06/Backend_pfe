@@ -89,7 +89,7 @@ exports.getOverviewStats = async (req, res) => {
     const totalTeachers = await User.countDocuments(teacherQuery);
 
     // 3. Nombre de cours publiés (status 'publié', par dateCreation)
-    const courseQuery = { status: 'publié' };
+    const courseQuery = { status: { $in: ['publié', 'approved'] } };
     if (month !== null) courseQuery.dateCreation = dateFilter;
     const totalCourses = await Course.countDocuments(courseQuery);
 
@@ -147,7 +147,7 @@ exports.getCourses = async (req, res) => {
     const formattedCourses = courses.map(course => {
       const obj = course.toObject();
       obj.prof = course.enseignant_id ? course.enseignant_id.nom_complet : 'Non assigné';
-      obj.isPublished = obj.status === 'publié';
+      obj.isPublished = obj.status === 'publié' || obj.status === 'approved';
       return obj;
     });
 
@@ -338,17 +338,37 @@ exports.deleteCourse = async (req, res) => {
 
 exports.getStudents = async (req, res) => {
   try {
+    const Progression = require('../models/Progression');
+    const Lesson = require('../models/Lesson');
     const students = await User.find({ role: 'Étudiant' })
       .select('-mot_de_passe')
       .sort({ createdAt: -1 });
 
-    // Ajout formatage pour votre front
-    const formattedStudents = students.map(s => {
+    const totalLessons = await Lesson.countDocuments();
+
+    // Ajout formatage et stats pour le front
+    const formattedStudents = await Promise.all(students.map(async (s) => {
       const obj = s.toObject();
       obj.nom = obj.nom_complet;
       obj.isActive = obj.status === 'approved';
+      
+      // Calculate stats per student
+      const progressions = await Progression.find({ etudiant_id: s._id });
+      
+      obj.totalCoursInscrits = progressions.length;
+      obj.totalLeconsCompletees = progressions.reduce((sum, p) => sum + (p.completedLessons?.length || 0), 0);
+      obj.totalTimeSpent = progressions.reduce((sum, p) => sum + (p.totalTimeSpent || 0), 0);
+      obj.totalLecons = totalLessons; // Total lessons available, or you could do it per enrolled course, but total in platform is fine for now, or total in their courses. Let's do total in their courses.
+      
+      // Total lessons in their enrolled courses
+      const enrolledCourseIds = progressions.map(p => p.cours_id);
+      const lessonsInEnrolledCourses = await Lesson.countDocuments({ cours_id: { $in: enrolledCourseIds } });
+      obj.totalLecons = lessonsInEnrolledCourses;
+      
+      obj.inscrit = obj.createdAt ? new Date(obj.createdAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Date inconnue';
+
       return obj;
-    });
+    }));
 
     return res.status(200).json({ students: formattedStudents });
   } catch (error) {
@@ -403,6 +423,45 @@ exports.deleteStudent = async (req, res) => {
     return res.status(200).json({ message: 'Étudiant supprimé' });
   } catch (error) {
     console.error('Erreur deleteStudent:', error);
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+// ===============================================
+// STATISTIQUES GLOBALES DES ÉTUDIANTS
+// ===============================================
+exports.getStudentStats = async (req, res) => {
+  try {
+    const Progression = require('../models/Progression');
+    const Lesson = require('../models/Lesson');
+
+    // Total inscriptions (cours inscrits)
+    const totalEnrolled = await Progression.countDocuments();
+
+    // Total leçons complétées (somme de completedLessons sur toutes les progressions)
+    const completedAgg = await Progression.aggregate([
+      { $project: { count: { $size: { $ifNull: ['$completedLessons', []] } } } },
+      { $group: { _id: null, total: { $sum: '$count' } } }
+    ]);
+    const totalCompletedLessons = completedAgg[0]?.total || 0;
+
+    // Total leçons dans la plateforme
+    const totalLessons = await Lesson.countDocuments();
+
+    // Temps total passé (en secondes)
+    const timeAgg = await Progression.aggregate([
+      { $group: { _id: null, total: { $sum: '$totalTimeSpent' } } }
+    ]);
+    const totalTimeSpent = timeAgg[0]?.total || 0;
+
+    return res.status(200).json({
+      totalEnrolled,
+      totalCompletedLessons,
+      totalLessons,
+      totalTimeSpent,
+    });
+  } catch (error) {
+    console.error('Erreur getStudentStats:', error);
     return res.status(500).json({ message: error.message });
   }
 };

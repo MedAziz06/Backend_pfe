@@ -32,6 +32,7 @@ router.delete('/courses/:id', isAdmin, adminController.deleteCourse);
 // ===============================================
 // ROUTES ETUDIANTS
 // ===============================================
+router.get('/students/stats', isAdmin, adminController.getStudentStats);
 router.get('/students', isAdmin, adminController.getStudents);
 router.post('/students', isAdmin, adminController.createStudent);
 router.put('/students/:id', isAdmin, adminController.updateStudent);

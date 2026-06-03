@@ -2,6 +2,7 @@ const Progression = require('../models/Progression');
 const Course = require('../models/Course');
 const { User } = require('../models/User');
 const Inscription = require('../models/Inscription');
+const Lesson = require('../models/Lesson');
 const mongoose = require('mongoose');
 const PDFDocument = require('pdfkit');
 
@@ -40,6 +41,17 @@ exports.getCertificates = async (req, res) => {
             .populate({ path: 'cours_id', model: 'Course', select: 'titre' })
             .lean();
 
+        // Obtenir le nombre de leçons pour chaque cours
+        const courseIds = enrollments.map(e => e.cours_id?._id).filter(Boolean);
+        const lessonCounts = await Lesson.aggregate([
+            { $match: { cours_id: { $in: courseIds } } },
+            { $group: { _id: '$cours_id', count: { $sum: 1 } } }
+        ]);
+        const lessonCountMap = {};
+        lessonCounts.forEach(lc => {
+            lessonCountMap[lc._id.toString()] = lc.count;
+        });
+
         const certificates = [];
         const inProgress   = [];
 
@@ -47,9 +59,17 @@ exports.getCertificates = async (req, res) => {
             const course = enr.cours_id;
             if (!course) continue;
 
-            const pct = enr.progression ?? 0;
+            const totalLessons = lessonCountMap[course._id.toString()] || 0;
+            const completedLessons = (enr.lessonsProgress || []).filter(lp => lp.completee).length;
+            const isReallyComplete = totalLessons > 0 && completedLessons >= totalLessons;
 
-            if (pct >= 100) {
+            let pct = enr.progression ?? 0;
+            if (totalLessons > 0) {
+                const sumPct = (enr.lessonsProgress || []).reduce((sum, lp) => sum + (lp.completee ? 100 : Math.min(100, Math.max(0, Number(lp.percentage) || 0))), 0);
+                pct = Math.min(100, Math.round(sumPct / totalLessons));
+            }
+
+            if (isReallyComplete) {
                 const deliveredAt = enr.updatedAt || enr.dateInscription;
                 const year        = new Date(deliveredAt).getFullYear();
 
@@ -105,7 +125,11 @@ exports.downloadCertificate = async (req, res) => {
             return res.status(404).json({ message: 'Certificat introuvable ou accès non autorisé.' });
         }
 
-        if ((enr.progression ?? 0) < 100) {
+        const totalLessons = await Lesson.countDocuments({ cours_id: enr.cours_id._id });
+        const completedLessons = (enr.lessonsProgress || []).filter(lp => lp.completee).length;
+        const isReallyComplete = totalLessons > 0 && completedLessons >= totalLessons;
+
+        if (!isReallyComplete) {
             return res.status(403).json({ message: 'Ce cours n\'est pas encore terminé.' });
         }
 

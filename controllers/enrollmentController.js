@@ -204,13 +204,26 @@ exports.getLessonProgress = async (req, res) => {
             });
         }
 
+        const lesson = await Lesson.findById(lessonId).select('videos');
+        const totalVideos = lesson?.videos?.length || 0;
+        const watchedCount = lessonProgress.watchedVideos ? lessonProgress.watchedVideos.length : 0;
+        
+        let realPct = 0;
+        if (totalVideos > 0) {
+            realPct = Math.min(100, Math.round((watchedCount / totalVideos) * 100));
+        } else if (lessonProgress.completee) {
+            realPct = 100;
+        }
+        
+        const isRealComplete = (totalVideos > 0 && watchedCount >= totalVideos) || (totalVideos === 0 && lessonProgress.completee);
+
         // Contrainte sécurité : % jamais > 100 ni < 0
-        const safePercentage = Math.min(100, Math.max(0, lessonProgress.percentage || 0));
+        const safePercentage = Math.min(100, Math.max(0, realPct));
         const safeLastTime   = Math.max(0, lessonProgress.lastTime || 0);
 
         return res.status(200).json({
             watchedVideos: lessonProgress.watchedVideos.map(id => id.toString()),
-            lessonComplete: lessonProgress.completee,
+            lessonComplete: isRealComplete,
             percentage: safePercentage,
             lastTime: safeLastTime
         });
@@ -223,7 +236,7 @@ exports.getLessonProgress = async (req, res) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // --- 5. ENREGISTRER LE RÉSULTAT D'UN QUIZ ---
-// @route  POST /api/enrollments/save-quiz-result
+// @route  POST /api/progress/save-quiz-result  (ou /api/enrollments/save-quiz-result)
 // @body   { coursId, quizId, lessonId, score, total }
 // @access Private (Étudiant)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -241,31 +254,56 @@ exports.saveQuizResult = async (req, res) => {
             return res.status(404).json({ message: "Inscription introuvable." });
         }
 
-        // Si le quiz a déjà été fait pour cette leçon → remplacer
+        const numericScore = Number(score);
+        const now = new Date();
+
+        // Chercher si un résultat existe déjà pour ce quiz/leçon
         const existingIndex = enrollment.quizResults.findIndex(
             qr => (quizId && qr.quiz_id?.toString() === quizId) ||
                   (lessonId && qr.lessonId?.toString() === lessonId)
         );
 
-        const resultEntry = {
-            quiz_id: quizId ? new mongoose.Types.ObjectId(quizId) : undefined,
-            lessonId: lessonId ? new mongoose.Types.ObjectId(lessonId) : undefined,
-            score: Number(score),
-            total: Number(total),
-            completedAt: new Date()
-        };
+        let resultEntry;
+        let isFirstAttempt = false;
 
         if (existingIndex >= 0) {
+            // ── Tentative suivante : conserver firstScore, incrémenter attempts ──
+            const existing = enrollment.quizResults[existingIndex];
+            resultEntry = {
+                quiz_id:      quizId  ? new mongoose.Types.ObjectId(quizId)  : existing.quiz_id,
+                lessonId:     lessonId ? new mongoose.Types.ObjectId(lessonId) : existing.lessonId,
+                firstScore:   existing.firstScore ?? existing.lastScore ?? existing.score ?? numericScore,
+                lastScore:    numericScore,
+                score:        numericScore,      // champ legacy
+                attempts:     (existing.attempts || 1) + 1,
+                firstPassedAt: existing.firstPassedAt || existing.completedAt || now,
+                completedAt:  now,
+                total:        Number(total)
+            };
             enrollment.quizResults[existingIndex] = resultEntry;
         } else {
+            // ── Première tentative ──
+            isFirstAttempt = true;
+            resultEntry = {
+                quiz_id:      quizId  ? new mongoose.Types.ObjectId(quizId)  : undefined,
+                lessonId:     lessonId ? new mongoose.Types.ObjectId(lessonId) : undefined,
+                firstScore:   numericScore,
+                lastScore:    numericScore,
+                score:        numericScore,      // champ legacy
+                attempts:     1,
+                firstPassedAt: now,
+                completedAt:  now,
+                total:        Number(total)
+            };
             enrollment.quizResults.push(resultEntry);
         }
 
         await enrollment.save();
 
         return res.status(200).json({
-            message: existingIndex >= 0 ? "Résultat quiz mis à jour." : "Résultat quiz enregistré.",
-            quizResult: resultEntry
+            message: isFirstAttempt ? "Résultat quiz enregistré." : "Résultat quiz mis à jour.",
+            quizResult: resultEntry,
+            isFirstAttempt
         });
 
     } catch (error) {

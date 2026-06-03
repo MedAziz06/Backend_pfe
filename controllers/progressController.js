@@ -38,7 +38,7 @@ exports.updateProgress = async (req, res) => {
         // ── Contraintes de sécurité ─────────────────────────────────────────
         const safeTime = Math.max(0, Number(additionalTime) || 0);
         const safePct  = percentage !== undefined
-            ? Math.min(100, Math.max(0, Number(percentage)))
+            ? (Number.isNaN(Number(percentage)) ? 0 : Math.min(100, Math.max(0, Number(percentage))))
             : undefined;
 
         // ── Construction du update MongoDB atomique ─────────────────────────
@@ -127,26 +127,37 @@ exports.updateProgress = async (req, res) => {
             return res.status(404).json({ message: "Inscription introuvable." });
         }
 
-        // ── Calcul automatique de "completee" ───────────────────────────────
+        // ── Calcul automatique de "completee" et "percentage" ───────────────────────
         let currentLp = updated.lessonsProgress.find(e => e.lesson_id.toString() === lessonId);
-        if (currentLp && !currentLp.completee) {
+        if (currentLp) {
             const lessonObj = await Lesson.findById(lessonId).select('videos');
             if (lessonObj) {
                 const totalVideos = lessonObj.videos ? lessonObj.videos.length : 0;
                 const watchedCount = currentLp.watchedVideos ? currentLp.watchedVideos.length : 0;
                 
-                // Si la leçon contient des vidéos et qu'elles sont toutes vues
-                if (totalVideos > 0 && watchedCount >= totalVideos) {
-                    currentLp.completee = true;
-                    updated = await Progression.findOneAndUpdate(
-                        { etudiant_id: studentId, cours_id: courseId },
-                        {
-                            $set: { 'lessonsProgress.$[elem].completee': true },
-                            $addToSet: { completedLessons: lessonObjId }
-                        },
-                        { new: true, arrayFilters: [{ 'elem.lesson_id': lessonObjId }] }
-                    );
+                let realPct = 0;
+                if (totalVideos > 0) {
+                    realPct = Math.min(100, Math.round((watchedCount / totalVideos) * 100));
+                } else if (currentLp.completee || completee) {
+                    realPct = 100;
                 }
+
+                const isComplete = (totalVideos > 0 && watchedCount >= totalVideos) || (totalVideos === 0 && (currentLp.completee || completee));
+
+                currentLp.percentage = realPct;
+                currentLp.completee = isComplete;
+
+                updated = await Progression.findOneAndUpdate(
+                    { etudiant_id: studentId, cours_id: courseId },
+                    {
+                        $set: { 
+                            'lessonsProgress.$[elem].percentage': realPct,
+                            'lessonsProgress.$[elem].completee': isComplete
+                        },
+                        ...(isComplete && { $addToSet: { completedLessons: lessonObjId } })
+                    },
+                    { new: true, arrayFilters: [{ 'elem.lesson_id': lessonObjId }] }
+                );
             }
         }
 
@@ -155,9 +166,9 @@ exports.updateProgress = async (req, res) => {
         let newProgression = updated.progression;
         if (totalLessons > 0) {
             const sumPct = updated.lessonsProgress.reduce(
-                (acc, e) => acc + (e.completee ? 100 : (e.percentage || 0)), 0
+                (acc, e) => acc + (e.completee ? 100 : Math.min(100, Math.max(0, Number(e.percentage) || 0))), 0
             );
-            newProgression = Math.round(sumPct / totalLessons);
+            newProgression = Math.min(100, Math.round(sumPct / totalLessons));
 
             await Progression.updateOne(
                 { etudiant_id: studentId, cours_id: courseId },
@@ -197,8 +208,6 @@ exports.updateLessonProgress = async (req, res) => {
     try {
         const { courseId, lessonId, percentage, lastTime, additionalTime = 0 } = req.body;
 
-        console.log('✅ HEARTBEAT reçu:', '| cours:', courseId, '| leçon:', lessonId, '| %:', percentage);
-
         if (!courseId || !lessonId || percentage === undefined) {
             return res.status(400).json({ message: "courseId, lessonId et percentage sont obligatoires." });
         }
@@ -228,12 +237,10 @@ exports.updateLessonProgress = async (req, res) => {
         }
 
         // ── Contraintes de sécurité ─────────────────────────────────────────
-        const pct      = Math.min(100, Math.max(0, Number(percentage)));
         const lt       = Math.max(0, Number(lastTime) || 0);
         const safeTime = Math.max(0, Number(additionalTime) || 0);
 
         const lessonObjId = new mongoose.Types.ObjectId(lessonId);
-        const isComplete  = pct >= 95;
 
         // ── Étape 1 : S'assurer que le doc Progression existe ────────────────
         await Progression.findOneAndUpdate(
@@ -268,20 +275,14 @@ exports.updateLessonProgress = async (req, res) => {
             }
         );
 
-        // ── Étape 2 : Mise à jour atomique ($inc temps + $set pct/lastTime) ──
-        // On ne rétrograde jamais le % grâce à $max
+        // ── Étape 2 : Mise à jour atomique ($inc temps + $set lastTime) ──
         const updated = await Progression.findOneAndUpdate(
             { etudiant_id: studentId, cours_id: courseId },
             {
                 $inc: { totalTimeSpent: safeTime },
-                $max: { 'lessonsProgress.$[elem].percentage': pct },
                 $set: {
-                    'lessonsProgress.$[elem].lastTime': lt,
-                    ...(isComplete && { 'lessonsProgress.$[elem].completee': true })
-                },
-                ...(isComplete && {
-                    $addToSet: { completedLessons: lessonObjId }
-                })
+                    'lessonsProgress.$[elem].lastTime': lt
+                }
             },
             {
                 new: true,
@@ -298,9 +299,9 @@ exports.updateLessonProgress = async (req, res) => {
         let newProgression = updated.progression;
         if (totalLessons > 0) {
             const sumPct = updated.lessonsProgress.reduce(
-                (acc, e) => acc + (e.completee ? 100 : (e.percentage || 0)), 0
+                (acc, e) => acc + (e.completee ? 100 : Math.min(100, Math.max(0, Number(e.percentage) || 0))), 0
             );
-            newProgression = Math.round(sumPct / totalLessons);
+            newProgression = Math.min(100, Math.round(sumPct / totalLessons));
             await Progression.updateOne(
                 { etudiant_id: studentId, cours_id: courseId },
                 { $set: { progression: newProgression } }
@@ -311,12 +312,8 @@ exports.updateLessonProgress = async (req, res) => {
             e => e.lesson_id.toString() === lessonId
         );
 
-        console.log('✅ PROGRESSION sauvée:', newProgression, '%');
-
         return res.status(200).json({
             message: "Progression enregistrée.",
-            percentage: lp?.percentage ?? pct,
-            lessonComplete: lp?.completee ?? isComplete,
             progression: newProgression,
             totalTimeSpent: updated.totalTimeSpent
         });
@@ -380,18 +377,34 @@ exports.getProgressDashboard = async (req, res) => {
             if (courseLessons.length > 0) {
                 const sumPct = courseLessons.reduce((sum, lesson) => {
                     const lp = (p.lessonsProgress || []).find(l => String(l.lesson_id?._id || l.lesson_id) === String(lesson._id));
-                    return sum + (lp && lp.percentage ? lp.percentage : 0);
+                    const totalVids = lesson.videos?.length || 0;
+                    let realPct = 0;
+                    if (totalVids > 0) {
+                        const watchedCount = lp?.watchedVideos?.length || 0;
+                        realPct = Math.min(100, Math.round((watchedCount / totalVids) * 100));
+                    } else if (lp?.completee) {
+                        realPct = 100;
+                    }
+                    return sum + realPct;
                 }, 0);
-                calculatedProgression = Math.round(sumPct / courseLessons.length);
+                calculatedProgression = Math.min(100, Math.round(sumPct / courseLessons.length));
             }
 
             const mergedLessonsProgress = courseLessons.map(lesson => {
                 const lp = (p.lessonsProgress || []).find(l => String(l.lesson_id?._id || l.lesson_id) === String(lesson._id));
+                const totalVids = lesson.videos?.length || 0;
+                let realPct = 0;
+                if (totalVids > 0) {
+                    const watchedCount = lp?.watchedVideos?.length || 0;
+                    realPct = Math.min(100, Math.round((watchedCount / totalVids) * 100));
+                } else if (lp?.completee) {
+                    realPct = 100;
+                }
                 return {
                     lesson_id: lesson._id,
                     title: lesson.titre || '',
-                    percentage: lp ? (lp.percentage || 0) : 0,
-                    progress: lp ? (lp.percentage || 0) : 0
+                    percentage: realPct,
+                    progress: realPct
                 };
             });
 
@@ -403,7 +416,17 @@ exports.getProgressDashboard = async (req, res) => {
                 progression: calculatedProgression,
                 progress: calculatedProgression,
                 lessonsProgress: mergedLessonsProgress,
-                quizResults: p.quizResults || []
+                quizResults: (p.quizResults || []).map(qr => ({
+                    quiz_id:      qr.quiz_id,
+                    lessonId:     qr.lessonId,
+                    firstScore:   qr.firstScore ?? qr.score ?? null,   // Score 1ère tentative
+                    lastScore:    qr.lastScore  ?? qr.score ?? null,   // Score dernière tentative
+                    score:        qr.score,                             // legacy
+                    attempts:     qr.attempts   ?? 1,                  // Nombre de répétitions
+                    firstPassedAt: qr.firstPassedAt || qr.completedAt,
+                    completedAt:  qr.completedAt,
+                    total:        qr.total
+                }))
             };
         });
 
@@ -412,9 +435,9 @@ exports.getProgressDashboard = async (req, res) => {
         const totalLessonsCount = await Lesson.countDocuments({ cours_id: { $in: activeCoursIds } });
 
         // Calculer statsGlobale (somme de tous les % de leçons divisée par le nombre total de leçons)
-        const sumAllPct = allLessons.reduce((sum, l) => sum + (l.percentage || 0), 0);
+        const sumAllPct = allLessons.reduce((sum, l) => sum + Math.min(100, Math.max(0, Number(l.percentage) || 0)), 0);
         const totalProgression = totalLessonsCount > 0
-            ? Math.round(sumAllPct / totalLessonsCount)
+            ? Math.min(100, Math.round(sumAllPct / totalLessonsCount))
             : 0;
 
         const allQuiz = coursesProgress.flatMap(c => c.quizResults || []);

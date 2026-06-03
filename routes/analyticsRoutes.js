@@ -12,5 +12,12 @@ router.get(
   analyticsController.getTeacherStats,
 );
 
-module.exports = router;
+// Dashboard complet enseignant
+router.get(
+  '/teacher-dashboard',
+  protect,
+  authorizeRoles('Enseignant'),
+  analyticsController.getTeacherDashboard,
+);
 
+module.exports = router;

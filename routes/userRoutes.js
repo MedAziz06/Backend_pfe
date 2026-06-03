@@ -12,6 +12,8 @@ router.put('/profile', protect, upload.single('image'), userController.updatePro
 
 // --- 🔓 ROUTES PUBLIQUES ---
 
+router.get('/teacher/:id', userController.getTeacherProfile);
+
 // Inscription : accepte soit une image (étudiant) soit un CV PDF (enseignant)
 // Le champ s'appelle "cv" pour correspondre au FormData du frontend
 router.post("/register", (req, res, next) => {
@@ -30,8 +32,23 @@ router.post("/register", (req, res, next) => {
 
 router.post("/login", userController.login);
 
-router.post("/verify-email", userController.verifyEmail);
-router.post("/resend-otp", userController.resendOtp);
+// --- ROUTES GOOGLE ---
+// router.post("/google", userController.googleAuth);
+// router.post("/google-signup", (req, res, next) => {
+//     upload.single("cv")(req, res, (err) => {
+//         if (err instanceof multer.MulterError) {
+//             if (err.code === "LIMIT_FILE_SIZE") {
+//                 return res.status(400).json({ message: "Le fichier est trop volumineux (max 100Mo)" });
+//             }
+//             return res.status(400).json({ message: err.message });
+//         } else if (err) {
+//             return res.status(400).json({ message: err.message });
+//         }
+//         userController.googleSignup(req, res);
+//     });
+// });
+// router.post("/verify-email", userController.verifyEmail);
+// router.post("/resend-otp", userController.resendOtp);
 router.post("/forgot-password", userController.forgotPassword);
 router.post("/reset-password/:token", userController.resetPassword);
 

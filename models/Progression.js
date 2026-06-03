@@ -32,9 +32,16 @@ const progressionSchema = new mongoose.Schema({
         completee: { type: Boolean, default: false }
     }],
     quizResults: [{
-        quiz_id:     { type: mongoose.Schema.Types.ObjectId, ref: 'Quiz' },
-        lessonId:    { type: mongoose.Schema.Types.ObjectId, ref: 'Lesson' },
-        score:       { type: Number, required: true }
+        quiz_id:      { type: mongoose.Schema.Types.ObjectId, ref: 'Quiz' },
+        lessonId:     { type: mongoose.Schema.Types.ObjectId, ref: 'Lesson' },
+        // --- Nouveau : traçabilité complète des tentatives ---
+        firstScore:   { type: Number, default: null },   // Score de la 1ère tentative (jamais écrasé)
+        lastScore:    { type: Number, default: null },   // Score de la dernière tentative
+        attempts:     { type: Number, default: 1 },      // Nombre de fois que le quiz a été passé
+        firstPassedAt: { type: Date, default: null },    // Date de la 1ère tentative
+        completedAt:  { type: Date, default: Date.now }, // Date de la dernière tentative
+        // Champ legacy conservé pour compatibilité
+        score:        { type: Number }
     }]
 }, { timestamps: true });
 

@@ -30,8 +30,10 @@ const userSchema = new mongoose.Schema({
     otpExpires: { type: Date, default: null },       // Expiration dans 15 min
     // --- Réinitialisation de mot de passe ---
     resetPasswordToken: { type: String, default: null },
-    resetPasswordExpires: { type: Date, default: null }
-  });
+    resetPasswordExpires: { type: Date, default: null },
+    // --- Google Auth ---
+    googleId: { type: String, default: null }
+  }, baseOptions);
 
 // --- MIDDLEWARE : Hachage du mot de passe ---
 userSchema.pre("save", async function () { 

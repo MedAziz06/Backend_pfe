@@ -15,6 +15,7 @@ const {
   updateFullCourse,
   addReview,
   getCourseRemarques,
+  getMyStudents,
 } = require('../controllers/courseController');
 const lessonController = require('../controllers/lessonController');
 
@@ -73,6 +74,9 @@ router.get(
 
 // Cours de l'enseignant connecté
 router.get('/my-courses', protect, authorizeRoles('Enseignant'), getMyCourses);
+
+// Étudiants inscrits aux cours de l'enseignant
+router.get('/my-students', protect, authorizeRoles('Enseignant'), getMyStudents);
 
 // Remarques admin sur un cours (enseignant propriétaire)
 router.get('/:id/remarques', protect, authorizeRoles('Enseignant'), getCourseRemarques);

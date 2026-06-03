@@ -55,8 +55,6 @@ exports.inscrire = async (req, res) => {
             { upsert: true, new: true }
         );
 
-        console.log('✅ INSCRIPTION créée:', inscription._id, '| etudiant:', etudiant_id, '| cours:', cours_id);
-
         return res.status(201).json({
             message: 'Inscription réussie !',
             inscription

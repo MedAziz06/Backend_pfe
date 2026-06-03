@@ -1,4 +1,4 @@
-﻿const { User, Student, Teacher, Admin } = require("../models/User");
+const { User, Student, Teacher, Admin } = require("../models/User");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
@@ -498,6 +498,30 @@ exports.updateProfile = async (req, res) => {
                 bio: updatedUser.biographie,
                 photo_profil: updatedUser.image
             }
+        });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
+// --- OBTENIR LE PROFIL PUBLIC D'UN ENSEIGNANT ---
+exports.getTeacherProfile = async (req, res) => {
+    try {
+        const user = await User.findById(req.params.id)
+            .select("nom_complet email specialite specialites_sup diplomes biographie image role");
+        if (!user) return res.status(404).json({ message: "Utilisateur introuvable" });
+        if (user.role !== 'Enseignant') return res.status(400).json({ message: "Cet utilisateur n'est pas un enseignant" });
+
+        res.json({
+            id: user._id,
+            nom: user.nom_complet,
+            email: user.email,
+            role: user.role,
+            specialite: user.specialite,
+            specialites_sup: user.specialites_sup || [],
+            diplomes: user.diplomes || [],
+            bio: user.biographie,
+            photo_profil: user.image
         });
     } catch (error) {
         res.status(500).json({ message: error.message });

@@ -2,19 +2,24 @@ const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const Quiz = require('../models/Quiz');
 const Progression = require('../models/Progression');
+const { serverAssetUrl } = require('../config/appUrls');
 
 // Détails d'un cours pour la page publique (Catalogue / Détails)
 const getPublicCourseById = async (req, res) => {
   try {
     const course = await Course.findById(req.params.id)
-      .populate('enseignant_id', 'nom_complet firstName lastName')
+      .populate('enseignant_id', 'nom_complet firstName lastName image')
       .populate('avis.etudiant_id', 'nom_complet nom email')
       .lean();
     if (!course) {
       return res.status(404).json({ message: "Cours non trouvé" });
     }
     const enseignant = course.enseignant_id
-      ? { nom: course.enseignant_id.nom_complet }
+      ? { 
+          _id: course.enseignant_id._id,
+          nom: course.enseignant_id.nom_complet || `${course.enseignant_id.firstName || ''} ${course.enseignant_id.lastName || ''}`.trim(),
+          image: course.enseignant_id.image 
+        }
       : null;
 
     return res.status(200).json({
@@ -34,8 +39,6 @@ const getPublicCourseById = async (req, res) => {
 const getCourseById = async (req, res) => {
   try {
     const courseId = req.params.id;
-    console.log("ID reçu dans la requête (getCourseById) :", courseId);
-
     const mongoose = require('mongoose');
     if (!mongoose.Types.ObjectId.isValid(courseId)) {
         return res.status(400).json({ message: "ID de cours invalide ou malformé." });
@@ -203,7 +206,7 @@ const updateFullCourse = async (req, res) => {
       return res.status(403).json({ message: "Accès refusé" });
     }
 
-    const { titre, description, niveau, categorie, status, prix } = req.body;
+    const { titre, description, niveau, categorie, status, prix, langue } = req.body;
 
     let objectifsData = [];
     let prerequisData = [];
@@ -258,6 +261,7 @@ const updateFullCourse = async (req, res) => {
       nbLecons: nbLecons,
       ...(niveau != null ? { niveau } : {}),
       ...(categorie != null ? { categorie } : {}),
+      ...(langue != null ? { langue } : {}),
       ...(safeStatus != null ? { status: safeStatus } : {}),
       ...(prix != null ? { prix: Number(prix) } : {}),
       objectifs: objectifsData,
@@ -271,10 +275,28 @@ const updateFullCourse = async (req, res) => {
       { returnDocument: 'after', runValidators: true },
     );
 
+    const mongoose = require('mongoose');
+
+    // ── STRATÉGIE UPSERT : préserver les _id des leçons existantes ──────────
+    // Si le frontend renvoie un _id valide (leçon déjà en DB), on met à jour
+    // la leçon EN PLACE → les flashcards conservent leur lecon_id valide.
+    // Si pas d'_id (nouvelle leçon), on crée une nouvelle entrée.
+
+    // IDs de leçons envoyés par le frontend (24-char hex = _id MongoDB existant)
+    const incomingLessonIds = leconsData
+      .map(d => d._id)
+      .filter(id => id && typeof id === 'string' && /^[a-fA-F0-9]{24}$/.test(id));
+
+    // Supprimer les leçons qui ont été retirées par l'enseignant
     const existingLessons = await Lesson.find({ cours_id: updatedCourse._id });
-    const existingLessonIds = existingLessons.map((l) => l._id);
-    await Quiz.deleteMany({ lecon_id: { $in: existingLessonIds } });
-    await Lesson.deleteMany({ cours_id: updatedCourse._id });
+    const lessonsToDelete = existingLessons.filter(
+      l => !incomingLessonIds.includes(String(l._id))
+    );
+    if (lessonsToDelete.length > 0) {
+      const idsToDelete = lessonsToDelete.map(l => l._id);
+      await Quiz.deleteMany({ lecon_id: { $in: idsToDelete } });
+      await Lesson.deleteMany({ _id: { $in: idsToDelete } });
+    }
 
     for (const [index, data] of leconsData.entries()) {
       const videosFiles = allFiles.filter((f) => f.fieldname === `videos_${index}`);
@@ -317,9 +339,7 @@ const updateFullCourse = async (req, res) => {
       const hasTitle = data.titre && data.titre.trim();
       if (!hasTitle && !hasContent) continue;
 
-      // Utiliser un titre par défaut si la leçon a du contenu mais pas de titre
       const lessonTitre = hasTitle ? data.titre.trim() : `Leçon ${index + 1}`;
-
       const urlMedia = (finalVideos.length > 0 && finalVideos[0].url) ? finalVideos[0].url : (pdfPath || audioPath || '');
 
       let typeContenu = 'Multiple';
@@ -327,7 +347,7 @@ const updateFullCourse = async (req, res) => {
       else if (!finalVideos.length && pdfPath && !audioPath) typeContenu = 'PDF';
       else if (!finalVideos.length && !pdfPath && audioPath) typeContenu = 'Audio';
 
-      const newLesson = await Lesson.create({
+      const lessonPayload = {
         cours_id: updatedCourse._id,
         titre: lessonTitre,
         typeContenu,
@@ -336,11 +356,28 @@ const updateFullCourse = async (req, res) => {
         pdfPath,
         audioPath,
         ordre: index + 1,
-      });
+      };
 
+      let savedLesson;
+      const existingId = data._id && /^[a-fA-F0-9]{24}$/.test(data._id) ? data._id : null;
+
+      if (existingId) {
+        // Mise à jour EN PLACE → l'_id reste identique → flashcards préservées
+        savedLesson = await Lesson.findByIdAndUpdate(
+          existingId,
+          lessonPayload,
+          { new: true, upsert: true }
+        );
+      } else {
+        // Nouvelle leçon → nouvel _id
+        savedLesson = await Lesson.create(lessonPayload);
+      }
+
+      // Quiz : supprimer l'ancien puis recréer si nécessaire
+      await Quiz.deleteMany({ lecon_id: savedLesson._id });
       if (data.hasQuiz && data.quiz) {
         await Quiz.create({
-          lecon_id: newLesson._id,
+          lecon_id: savedLesson._id,
           titre: data.quiz.titre,
           description: data.quiz.description,
           questions: (data.quiz.questions || []).map((q) => ({
@@ -369,13 +406,14 @@ const updateFullCourse = async (req, res) => {
 // Création simple d'un cours (sans leçons)
 const createCourse = async (req, res) => {
   try {
-    const { titre, description, niveau, categorie, status } = req.body;
+    const { titre, description, niveau, categorie, status, langue } = req.body;
 
     const course = await Course.create({
       titre,
       description,
       niveau,
       categorie,
+      langue: langue || 'Français',
       status: status || 'brouillon',
       enseignant_id: req.user._id,
     });
@@ -441,7 +479,8 @@ const deleteCourse = async (req, res) => {
 // Liste de tous les cours publiés
 const getAllCourses = async (req, res) => {
   try {
-    const courses = await Course.find({ status: 'publié' });
+    const courses = await Course.find({ status: { $in: ['publié', 'approved'] } })
+      .populate('enseignant_id', 'nom_complet nom prenom');
     res.json(courses);
   } catch (error) {
     console.error('Erreur getAllCourses:', error);
@@ -452,9 +491,8 @@ const getAllCourses = async (req, res) => {
 // Création complète d'un cours avec leçons et quiz
 const createFullCourse = async (req, res) => {
   try {
-    console.log("Data received createFullCourse:", req.body);
     // 1. On récupère les infos du cours
-    const { titre, description, niveau, categorie, status, prix } = req.body;
+    const { titre, description, niveau, categorie, status, prix, langue } = req.body;
 
     let objectifsData = [];
     let prerequisData = [];
@@ -512,6 +550,7 @@ const createFullCourse = async (req, res) => {
       description,
       niveau,
       categorie,
+      langue: langue || 'Français',
       prix: prix ? Number(prix) : 0,
       objectifs: objectifsData,
       prerequis: prerequisData,
@@ -663,7 +702,7 @@ const getLessonForStudent = async (req, res) => {
        resources.push({
          type: 'pdf',
          nom: currentLesson.titre + ' - Document',
-         url: currentLesson.pdfPath.startsWith('http') ? currentLesson.pdfPath : `http://localhost:5000/${currentLesson.pdfPath.replace(/\\/g, '/')}`,
+         url: serverAssetUrl(currentLesson.pdfPath),
          taille: 'PDF'
        });
     }
@@ -671,7 +710,7 @@ const getLessonForStudent = async (req, res) => {
        resources.push({
          type: 'audio',
          nom: currentLesson.titre + ' - Audio',
-         url: currentLesson.audioPath.startsWith('http') ? currentLesson.audioPath : `http://localhost:5000/${currentLesson.audioPath.replace(/\\/g, '/')}`,
+         url: serverAssetUrl(currentLesson.audioPath),
          taille: 'Audio'
        });
     }
@@ -679,10 +718,8 @@ const getLessonForStudent = async (req, res) => {
     // videoUrl logic (handling the array of videos)
     let videoUrl = null;
     if (currentLesson.videos && currentLesson.videos.length > 0) {
-      videoUrl = currentLesson.videos[0];
-      if (videoUrl && !videoUrl.startsWith('http')) {
-        videoUrl = `http://localhost:5000/${videoUrl.replace(/\\/g, '/')}`;
-      }
+      const firstVideo = currentLesson.videos[0];
+      videoUrl = serverAssetUrl(typeof firstVideo === 'string' ? firstVideo : firstVideo?.url);
     }
 
     const lessonPayload = {
@@ -795,6 +832,122 @@ const getCourseRemarques = async (req, res) => {
   }
 };
 
+// Étudiants inscrits aux cours de l'enseignant avec progressions
+const getMyStudents = async (req, res) => {
+  try {
+    const teacherId = req.user?._id || req.user?.id;
+    if (!teacherId) {
+      return res.status(401).json({ message: "Utilisateur non authentifié" });
+    }
+
+    const { User } = require('../models/User');
+
+    const courses = await Course.find({ enseignant_id: teacherId })
+      .select('_id titre status participants prix rating avis')
+      .lean();
+
+    if (!courses.length) {
+      return res.json({ students: [], courses: [], summary: { totalStudents: 0, activeStudents: 0, inactiveStudents: 0 } });
+    }
+
+    const courseIds = courses.map(c => c._id);
+
+    // Collect unique participant IDs
+    const participantSet = new Set();
+    courses.forEach(c => (c.participants || []).forEach(p => participantSet.add(p.toString())));
+    const participantIds = [...participantSet];
+
+    if (!participantIds.length) {
+      return res.json({
+        students: [],
+        courses: courses.map(c => ({ _id: c._id, titre: c.titre, status: c.status })),
+        summary: { totalStudents: 0, activeStudents: 0, inactiveStudents: 0 }
+      });
+    }
+
+    const users = await User.find({ _id: { $in: participantIds } })
+      .select('_id nom_complet email image')
+      .lean();
+    const usersMap = {};
+    users.forEach(u => { usersMap[u._id.toString()] = u; });
+
+    const progressions = await Progression.find({
+      etudiant_id: { $in: participantIds },
+      cours_id: { $in: courseIds }
+    }).lean();
+
+    const lessonCounts = await Lesson.aggregate([
+      { $match: { cours_id: { $in: courseIds } } },
+      { $group: { _id: '$cours_id', count: { $sum: 1 } } }
+    ]);
+    const lessonCountMap = {};
+    lessonCounts.forEach(lc => { lessonCountMap[lc._id.toString()] = lc.count; });
+
+    const now = new Date();
+    const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
+
+    const students = participantIds.map(pid => {
+      const user = usersMap[pid];
+      if (!user) return null;
+
+      const enrollments = [];
+      courses.forEach(course => {
+        if (!(course.participants || []).some(p => p.toString() === pid)) return;
+
+        const prog = progressions.find(p =>
+          p.etudiant_id.toString() === pid &&
+          p.cours_id.toString() === course._id.toString()
+        );
+
+        const review = (course.avis || []).find(a => a.etudiant_id?.toString() === pid);
+
+        enrollments.push({
+          courseId: course._id,
+          courseTitle: course.titre,
+          courseStatus: course.status,
+          enrolledAt: prog?.dateInscription || prog?.createdAt || null,
+          completion: prog?.progression || 0,
+          lessonsCompleted: prog?.completedLessons?.length || 0,
+          totalLessons: lessonCountMap[course._id.toString()] || 0,
+          rating: review?.note || null,
+          lastActivity: prog?.updatedAt || null
+        });
+      });
+
+      if (!enrollments.length) return null;
+
+      const lastActivity = enrollments
+        .map(e => e.lastActivity)
+        .filter(Boolean)
+        .sort((a, b) => new Date(b) - new Date(a))[0];
+
+      return {
+        _id: user._id,
+        name: user.nom_complet || 'Étudiant',
+        email: user.email,
+        image: user.image,
+        enrollments,
+        status: lastActivity && new Date(lastActivity) > sevenDaysAgo ? 'active' : 'inactive',
+        lastActive: lastActivity
+      };
+    }).filter(Boolean);
+
+    return res.json({
+      students,
+      courses: courses.map(c => ({ _id: c._id, titre: c.titre, status: c.status })),
+      summary: {
+        totalStudents: students.length,
+        activeStudents: students.filter(s => s.status === 'active').length,
+        inactiveStudents: students.filter(s => s.status !== 'active').length
+      }
+    });
+
+  } catch (error) {
+    console.error('Erreur getMyStudents:', error);
+    return res.status(500).json({ message: 'Erreur serveur', error: error.message });
+  }
+};
+
 module.exports = {
   getPublicCourseById,
   getCourseById,
@@ -809,4 +962,5 @@ module.exports = {
   getLessonForStudent,
   addReview,
   getCourseRemarques,
+  getMyStudents,
 };

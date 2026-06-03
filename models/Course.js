@@ -5,6 +5,7 @@ const courseSchema = new mongoose.Schema({
     description: { type: String, required: true },
     niveau: { type: String, required: true }, // ex: Débutant, Avancé [cite: 39]
     categorie: { type: String, required: true }, // ex: Arabe, Coran [cite: 39]
+    langue: { type: String, enum: ['Français', 'Anglais', 'Arabe'], default: 'Français' },
     imageCours: { type: String }, // chemin de l'image de couverture
     prix: { type: Number, default: 0 },
     duree: { type: String },
